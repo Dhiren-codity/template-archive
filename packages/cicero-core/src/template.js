@@ -24,6 +24,7 @@ const stringify = require('json-stable-stringify');
 const TemplateLoader = require('./templateloader');
 const TemplateSaver = require('./templatesaver');
 const LogicManager = require('./logicmanager');
+const { TemplateValidator } = require('./validators');
 
 /**
  * A template for a legal clause or contract. A Template has a template model request/response transaction types,
@@ -51,6 +52,10 @@ class Template {
         this.logicManager = new LogicManager(this.metadata.getRuntime() ?? 'typescript', null, options);
         this.authorSignature = authorSignature ? authorSignature : null;
         this.template = null;
+        this.validator = new TemplateValidator({
+            strict: options?.strictValidation || false,
+            allowedLanguages: options?.allowedLanguages || ['en', 'es', 'fr', 'de']
+        });
     }
 
     /**
@@ -72,9 +77,17 @@ class Template {
     /**
      * Verifies that the template is well formed.
      * Throws an exception with the details of any validation errors.
-     * @param {Object} options  - e.g., { offline: true }
+     * @param {Object} options  - e.g., { offline: true, advanced: true }
      */
     validate(options = {}) {
+        // Run advanced validation if requested
+        if (options.advanced) {
+            const validationResult = this.runAdvancedValidation();
+            if (!validationResult.valid && options.throwOnValidationError) {
+                throw new Error(`Template validation failed: ${validationResult.errors.join(', ')}`);
+            }
+        }
+
         if (options.verifySignature) {
             this.verifyTemplateSignature();
         }
@@ -85,6 +98,46 @@ class Template {
             this.getModelManager().updateExternalModels();
         }
         this.getTemplateModel();
+    }
+
+    /**
+     * Run advanced template validation
+     * @returns {Object} Validation result with errors and warnings
+     */
+    runAdvancedValidation() {
+        const packageJson = this.getMetadata().getPackageJson();
+        const metadataResult = this.validator.validateMetadata({
+            name: packageJson.name,
+            version: packageJson.version,
+            namespace: packageJson.accordproject?.template || '',
+            description: packageJson.description,
+            author: packageJson.author,
+            license: packageJson.license
+        });
+
+        if (this.template) {
+            const contentResult = this.validator.validateContent(this.template, {
+                variables: this.getMetadata().getSamples()
+            });
+
+            return {
+                valid: metadataResult.valid && contentResult.valid,
+                errors: [...metadataResult.errors, ...contentResult.errors],
+                warnings: [...metadataResult.warnings, ...contentResult.warnings],
+                metadata: metadataResult,
+                content: contentResult
+            };
+        }
+
+        return metadataResult;
+    }
+
+    /**
+     * Get the template validator instance
+     * @returns {TemplateValidator} The validator instance
+     */
+    getValidator() {
+        return this.validator;
     }
 
     /**
